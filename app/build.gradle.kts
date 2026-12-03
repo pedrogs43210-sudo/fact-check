@@ -15,6 +15,16 @@ android {
         versionName = "1.0"
     }
 
+    // A fixed key, so every new build installs as an update over the previous one.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("factcheck.keystore")
+            storePassword = "factcheck"
+            keyAlias = "factcheck"
+            keyPassword = "factcheck"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
