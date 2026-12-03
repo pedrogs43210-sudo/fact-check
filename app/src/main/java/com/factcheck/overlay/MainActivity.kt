@@ -23,6 +23,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private lateinit var status: TextView
+    private lateinit var diag: TextView
     private lateinit var testArea: LinearLayout
     private val main = Handler(Looper.getMainLooper())
 
@@ -62,6 +63,8 @@ class MainActivity : Activity() {
         page.addView(section("2 · Turn on the overlay"))
         status = Ui.text(this, "", 15f, Ui.INK, bold = true)
         page.addView(status)
+        diag = Ui.text(this, "", 12f, Ui.MUTED)
+        page.addView(diag, Ui.lp(Ui.MATCH, Ui.WRAP, top = d(4)))
         val a11yRow = Ui.horizontal(this)
         a11yRow.addView(Ui.button(this, "Accessibility settings", primary = true) {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -72,6 +75,7 @@ class MainActivity : Activity() {
         page.addView(a11yRow, Ui.lp(Ui.MATCH, Ui.WRAP, top = d(8)))
         page.addView(
             hint(
+                "Second way to open it: in Accessibility settings › Fact Check overlay, turn on its shortcut. Tapping the accessibility button then opens the message picker.\n\n" +
                 "In Accessibility settings, open Installed apps (or Downloaded apps) › Fact Check overlay and turn it on.\n" +
                     "If the switch is greyed out: tap it once, then go to App info › ⋮ menu (top right) › Allow restricted settings, and try again."
             ),
@@ -136,6 +140,13 @@ class MainActivity : Activity() {
         val on = isServiceEnabled()
         status.text = if (on) "✅ Overlay is on" else "⚪ Overlay is off"
         status.setTextColor(if (on) 0xFF1E8E3E.toInt() else Ui.INK)
+        val running = FactCheckService.instance != null
+        val sb = StringBuilder()
+        sb.append("Service: ").append(if (running) FactCheckService.status else "not running")
+        sb.append("\nLast app seen in front: ").append(FactCheckService.lastPackage)
+        FactCheckService.lastError?.let { sb.append("\nLast error: ").append(it) }
+        if (on && !running) sb.append("\nThe switch is on but Android hasn't started the service: turn it off and on again.")
+        diag.text = sb.toString()
     }
 
     private fun isServiceEnabled(): Boolean {

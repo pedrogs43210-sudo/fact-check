@@ -1,5 +1,6 @@
 package com.factcheck.overlay
 
+import android.accessibilityservice.AccessibilityButtonController
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.content.ClipData
@@ -51,24 +52,52 @@ class FactCheckService : AccessibilityService() {
     private val recentEvents = ArrayDeque<String>()
     private val hideChipTask = Runnable { removeChip() }
 
+    private val recheckTask = Runnable { updateTargetState(null) }
+
+    // While a chat app is in front, re-check now and then, in case an event was missed.
+    private val watchTask = object : Runnable {
+        override fun run() {
+            if (!inTarget) return
+            updateTargetState(null)
+            main.postDelayed(this, 2000)
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         instance = this
-        updateTargetState()
+        status = "Service running, waiting for Messenger"
+        // Second trigger: Android's own accessibility button / shortcut opens the picker.
+        try {
+            accessibilityButtonController.registerAccessibilityButtonCallback(
+                object : AccessibilityButtonController.AccessibilityButtonCallback() {
+                    override fun onClicked(controller: AccessibilityButtonController) {
+                        openPicker()
+                    }
+                }
+            )
+        } catch (e: Exception) {
+            lastError = "Accessibility button: ${e.message}"
+        }
+        updateTargetState(null)
     }
 
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
         removeAll()
+        main.removeCallbacksAndMessages(null)
         instance = null
+        status = "Service not running"
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         removeAll()
+        main.removeCallbacksAndMessages(null)
         instance = null
+        status = "Service not running"
         super.onDestroy()
     }
 
@@ -79,8 +108,15 @@ class FactCheckService : AccessibilityService() {
         val e = event ?: return
         val pkg = e.packageName?.toString()
         when (e.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> updateTargetState()
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                if (pkg != null && pkg != packageName) lastPackage = pkg
+                updateTargetState(pkg)
+                // Window info can lag behind the event: check again shortly.
+                main.removeCallbacks(recheckTask)
+                main.postDelayed(recheckTask, 600)
+            }
+
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> updateTargetState(null)
 
             AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ->
                 if (pkg != null && targets().contains(pkg)) onLongPress(e)
@@ -91,24 +127,39 @@ class FactCheckService : AccessibilityService() {
     /** Called by the app's settings screen when the bubble switch changes. */
     fun refresh() {
         if (!Prefs.bubble(this)) removeBubble()
-        updateTargetState()
+        updateTargetState(null)
     }
 
     // ---------------------------------------------------------------- foreground tracking
 
-    private fun updateTargetState() {
-        val active = try {
-            windows.firstOrNull {
-                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && (it.isActive || it.isFocused)
+    /** Package of the app window the user is using, or null if it can't be told right now. */
+    private fun activeAppPackage(): String? = try {
+        val apps = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        val active = apps.firstOrNull { it.isActive || it.isFocused }
+        active?.root?.packageName?.toString()
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * [eventPkg] is the app that just opened a window, if known. A chat app opening a window
+     * shows the bubble right away; otherwise the active window decides, and when that can't be
+     * told (our own overlay, the keyboard or the system UI is in front) nothing changes.
+     */
+    private fun updateTargetState(eventPkg: String?) {
+        val showing = when {
+            eventPkg != null && targets().contains(eventPkg) -> true
+            else -> {
+                val pkg = activeAppPackage() ?: return
+                targets().contains(pkg)
             }
-        } catch (e: Exception) {
-            null
-        } ?: return // our own overlay or the system UI is active: keep the current state
-        val pkg = active.root?.packageName?.toString() ?: return
-        val showing = targets().contains(pkg)
+        }
         if (showing != inTarget) {
             inTarget = showing
-            if (!showing) {
+            if (showing) {
+                main.removeCallbacks(watchTask)
+                main.postDelayed(watchTask, 2000)
+            } else {
                 removeBubble()
                 removeChip()
                 removePanel()
@@ -116,6 +167,12 @@ class FactCheckService : AccessibilityService() {
         }
         if (showing && Prefs.bubble(this) && bubble == null) showBubble()
         if (!Prefs.bubble(this)) removeBubble()
+        status = when {
+            !showing -> "Service running, waiting for Messenger"
+            bubble != null -> "Bubble showing in ${if (lastPackage == WHATSAPP) "WhatsApp" else "Messenger"}"
+            !Prefs.bubble(this) -> "In a chat app; bubble is switched off"
+            else -> "In a chat app, but the bubble couldn't be drawn"
+        }
     }
 
     // ---------------------------------------------------------------- overlay windows
@@ -132,6 +189,7 @@ class FactCheckService : AccessibilityService() {
         wm.addView(v, p)
         true
     } catch (e: Exception) {
+        lastError = "Overlay: ${e.javaClass.simpleName}: ${e.message}"
         false
     }
 
@@ -490,5 +548,15 @@ class FactCheckService : AccessibilityService() {
 
         @Volatile
         var instance: FactCheckService? = null
+
+        // Diagnostics shown on the app's main screen (package names only, never message content).
+        @Volatile
+        var status: String = "Service not running"
+
+        @Volatile
+        var lastPackage: String = "(none yet)"
+
+        @Volatile
+        var lastError: String? = null
     }
 }
