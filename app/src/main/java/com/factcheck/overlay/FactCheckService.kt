@@ -47,18 +47,19 @@ class FactCheckService : AccessibilityService() {
     private var panel: View? = null
 
     private var inTarget = false
+    private var lastStatePkg: String? = null
     private var checkGen = 0
     private var lastResult: CheckResult? = null
     private val recentEvents = ArrayDeque<String>()
     private val hideChipTask = Runnable { removeChip() }
 
-    private val recheckTask = Runnable { updateTargetState(null) }
+    private val recheckTask = Runnable { updateTargetState() }
 
     // While a chat app is in front, re-check now and then, in case an event was missed.
     private val watchTask = object : Runnable {
         override fun run() {
             if (!inTarget) return
-            updateTargetState(null)
+            updateTargetState()
             main.postDelayed(this, 2000)
         }
     }
@@ -73,6 +74,7 @@ class FactCheckService : AccessibilityService() {
             accessibilityButtonController.registerAccessibilityButtonCallback(
                 object : AccessibilityButtonController.AccessibilityButtonCallback() {
                     override fun onClicked(controller: AccessibilityButtonController) {
+                        log("Accessibility button tapped")
                         openPicker()
                     }
                 }
@@ -80,7 +82,8 @@ class FactCheckService : AccessibilityService() {
         } catch (e: Exception) {
             lastError = "Accessibility button: ${e.message}"
         }
-        updateTargetState(null)
+        log("Service connected")
+        updateTargetState()
     }
 
     override fun onInterrupt() {}
@@ -107,27 +110,43 @@ class FactCheckService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val e = event ?: return
         val pkg = e.packageName?.toString()
-        when (e.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                if (pkg != null && pkg != packageName) lastPackage = pkg
-                updateTargetState(pkg)
-                // Window info can lag behind the event: check again shortly.
-                main.removeCallbacks(recheckTask)
-                main.postDelayed(recheckTask, 600)
+        try {
+            when (e.eventType) {
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                    if (pkg != null && !isIgnoredPackage(pkg)) {
+                        if (pkg != lastStatePkg) log("Front app: $pkg (${e.className?.toString()?.substringAfterLast('.') ?: "?"})")
+                        lastStatePkg = pkg
+                        lastPackage = pkg
+                    }
+                    updateTargetState()
+                    // Window info can lag behind the event: check again shortly.
+                    main.removeCallbacks(recheckTask)
+                    main.postDelayed(recheckTask, 600)
+                }
+
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED -> updateTargetState()
+
+                AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ->
+                    if (pkg != null && targets().contains(pkg)) onLongPress(e)
             }
-
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> updateTargetState(null)
-
-            AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ->
-                if (pkg != null && targets().contains(pkg)) onLongPress(e)
+            if (pkg != null && targets().contains(pkg) && Prefs.debug(this)) logEvent(e)
+        } catch (t: Throwable) {
+            log("Error handling event: ${t.javaClass.simpleName}: ${t.message}")
         }
-        if (pkg != null && targets().contains(pkg) && Prefs.debug(this)) logEvent(e)
+    }
+
+    /** Windows that never mean "the user left the chat": system UI, keyboards, ourselves. */
+    private fun isIgnoredPackage(pkg: String): Boolean {
+        if (pkg == packageName || pkg == "android" || pkg == "com.android.systemui") return true
+        val p = pkg.lowercase()
+        return p.contains("inputmethod") || p.contains("keyboard") || p.contains("honeyboard") ||
+            p.contains("swiftkey") || p.contains("gboard")
     }
 
     /** Called by the app's settings screen when the bubble switch changes. */
     fun refresh() {
         if (!Prefs.bubble(this)) removeBubble()
-        updateTargetState(null)
+        updateTargetState()
     }
 
     // ---------------------------------------------------------------- foreground tracking
@@ -142,20 +161,18 @@ class FactCheckService : AccessibilityService() {
     }
 
     /**
-     * [eventPkg] is the app that just opened a window, if known. A chat app opening a window
-     * shows the bubble right away; otherwise the active window decides, and when that can't be
-     * told (our own overlay, the keyboard or the system UI is in front) nothing changes.
+     * A chat app counts as "in front" if either signal says so: the last app that opened a window,
+     * or the active app window. The bubble is hidden only when both say another app.
      */
-    private fun updateTargetState(eventPkg: String?) {
-        val showing = when {
-            eventPkg != null && targets().contains(eventPkg) -> true
-            else -> {
-                val pkg = activeAppPackage() ?: return
-                targets().contains(pkg)
-            }
-        }
+    private fun updateTargetState() {
+        val eventSays = lastStatePkg?.let { targets().contains(it) } ?: false
+        val activePkg = activeAppPackage()
+        val windowSays = activePkg != null && targets().contains(activePkg)
+        val showing = (eventSays || windowSays) && activePkg != packageName
         if (showing != inTarget) {
             inTarget = showing
+            log(if (showing) "Chat app in front (last app: $lastStatePkg, active window: $activePkg)"
+                else "Left chat app (last app: $lastStatePkg, active window: $activePkg)")
             if (showing) {
                 main.removeCallbacks(watchTask)
                 main.postDelayed(watchTask, 2000)
@@ -190,6 +207,7 @@ class FactCheckService : AccessibilityService() {
         true
     } catch (e: Exception) {
         lastError = "Overlay: ${e.javaClass.simpleName}: ${e.message}"
+        log(lastError ?: "Overlay error")
         false
     }
 
@@ -202,6 +220,7 @@ class FactCheckService : AccessibilityService() {
     }
 
     private fun removeBubble() {
+        if (bubble != null) log("Bubble hidden")
         removeOverlay(bubble)
         bubble = null
     }
@@ -213,6 +232,7 @@ class FactCheckService : AccessibilityService() {
     }
 
     private fun removePanel() {
+        if (panel != null) log("Panel closed")
         removeOverlay(panel)
         panel = null
     }
@@ -246,7 +266,10 @@ class FactCheckService : AccessibilityService() {
         val saved = Prefs.bubbleY(this)
         p.y = if (saved >= 0) saved else resources.displayMetrics.heightPixels / 3
         attachDrag(v, p)
-        if (addOverlay(v, p)) bubble = v
+        if (addOverlay(v, p)) {
+            bubble = v
+            log("Bubble shown")
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -369,6 +392,7 @@ class FactCheckService : AccessibilityService() {
 
         val p = params(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM)
         if (addOverlay(sheet, p)) panel = sheet
+        log("Panel shown: $title")
     }
 
     private fun showMessage(title: String, message: String, extra: List<Action> = emptyList()) {
@@ -376,13 +400,25 @@ class FactCheckService : AccessibilityService() {
     }
 
     private fun openPicker() {
+        try {
+            openPickerInner()
+        } catch (t: Throwable) {
+            log("Picker error: ${t.javaClass.simpleName}: ${t.message}")
+            showMessage("Something went wrong", "${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    private fun openPickerInner() {
         removeChip()
-        val root = ScreenReader.findTargetRoot(this, targets())
+        var root = ScreenReader.findTargetRoot(this, targets())
+        if (root == null && lastStatePkg?.let { targets().contains(it) } == true) root = rootInActiveWindow
+        log("Picker opened: reading ${root?.packageName ?: "nothing (no chat app found)"}; active window ${activeAppPackage()}")
         if (root == null) {
             showMessage("Nothing to read here", "Open a Messenger chat, then tap the ✓ bubble again.")
             return
         }
         val messages = ScreenReader.collectMessages(root)
+        log("Picker found ${messages.size} message(s)")
         val selected = sortedSetOf<Int>()
         val d = { v: Int -> Ui.dp(this, v) }
 
@@ -558,5 +594,18 @@ class FactCheckService : AccessibilityService() {
 
         @Volatile
         var lastError: String? = null
+
+        private val logLines = ArrayDeque<String>()
+
+        /** Diagnostic log: app package names and what the overlay did. Never message content. */
+        fun log(line: String) {
+            val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date())
+            synchronized(logLines) {
+                logLines.addLast("$time  $line")
+                while (logLines.size > 60) logLines.removeFirst()
+            }
+        }
+
+        fun logText(): String = synchronized(logLines) { logLines.joinToString("\n") }
     }
 }

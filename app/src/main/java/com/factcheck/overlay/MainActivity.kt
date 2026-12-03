@@ -65,6 +65,7 @@ class MainActivity : Activity() {
         page.addView(status)
         diag = Ui.text(this, "", 12f, Ui.MUTED)
         page.addView(diag, Ui.lp(Ui.MATCH, Ui.WRAP, top = d(4)))
+        page.addView(Ui.button(this, "Copy diagnostics") { copyDiagnostics() }, Ui.lp(Ui.WRAP, Ui.WRAP, top = d(8)))
         val a11yRow = Ui.horizontal(this)
         a11yRow.addView(Ui.button(this, "Accessibility settings", primary = true) {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -146,7 +147,34 @@ class MainActivity : Activity() {
         sb.append("\nLast app seen in front: ").append(FactCheckService.lastPackage)
         FactCheckService.lastError?.let { sb.append("\nLast error: ").append(it) }
         if (on && !running) sb.append("\nThe switch is on but Android hasn't started the service: turn it off and on again.")
+        val log = FactCheckService.logText()
+        if (log.isNotBlank()) sb.append("\n\nRecent activity:\n").append(log.lines().takeLast(12).joinToString("\n"))
         diag.text = sb.toString()
+    }
+
+    private fun copyDiagnostics() {
+        val text = buildString {
+            append("Fact Check diagnostics · ").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
+            append(" · Android ").append(android.os.Build.VERSION.RELEASE).append('\n')
+            append("Overlay switch on: ").append(isServiceEnabled()).append('\n')
+            append("Service: ").append(if (FactCheckService.instance != null) FactCheckService.status else "not running").append('\n')
+            append("Last app seen: ").append(FactCheckService.lastPackage).append('\n')
+            append("Last error: ").append(FactCheckService.lastError ?: "none").append('\n')
+            append("Bubble setting: ").append(Prefs.bubble(this@MainActivity)).append('\n')
+            append("Messenger installed: ").append(isInstalled(FactCheckService.MESSENGER)).append('\n')
+            append("\nLog:\n").append(FactCheckService.logText().ifBlank { "(empty)" })
+        }
+        val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Fact Check diagnostics", text))
+        Toast.makeText(this, "Diagnostics copied: paste them to Claude", Toast.LENGTH_SHORT).show()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isInstalled(pkg: String): Boolean = try {
+        packageManager.getPackageInfo(pkg, 0)
+        true
+    } catch (e: Exception) {
+        false
     }
 
     private fun isServiceEnabled(): Boolean {
