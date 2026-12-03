@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Fact Check</string>
+    <string name="share_label">Fact-check</string>
+    <string name="service_label">Fact Check overlay</string>
+    <string name="a11y_description">Shows a fact-check bubble in Messenger and WhatsApp. It reads the messages on screen only when you tap the bubble or the Fact-check chip, and sends only the messages you choose to the Claude API to be checked. Nothing is read in the background or stored.</string>
+</resources>
